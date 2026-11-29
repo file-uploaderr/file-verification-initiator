@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 
-	"github.com/file-uploaderr/file-verification-initiator/internal/verification"
 	"go.temporal.io/sdk/client"
 )
 
@@ -22,7 +20,7 @@ func main() {
 		TaskQueue: "my-task-queue",
 	}
 
-	we, err := c.ExecuteWorkflow(context.Background(), options, verification.FileWorkflow, os.Args[1])
+	we, err := c.ExecuteWorkflow(context.Background(), options, "FileWorkflow", "testing workflow code")
 	if err != nil {
 		fmt.Printf("Unable to execute workflow:%v", err)
 	}
