@@ -9,7 +9,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/file-uploaderr/file-verification-initiator/errmsg"
 	uploadstatepb "github.com/file-uploaderr/file-verification-initiator/protogen"
+	"github.com/file-uploaderr/file-verification-initiator/temporalconn"
 	"github.com/joho/godotenv"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sr"
@@ -28,42 +30,30 @@ func maybeDie(err error, msg string, args ...any) {
 }
 
 func main() {
-	err := godotenv.Load()
-	maybeDie(err, "No .env found, when using environment variables:%v", err)
-	brokerURL := os.Getenv("BROKER_URL")
-	valueSubject := os.Getenv("SUBJECTVALUE")
-	topic := os.Getenv("TOPIC")
-	consumerGroup := os.Getenv("CONSUMER_GROUP")
-	schemaRegistryURL := os.Getenv("REGISTRY_URL")
+	settings := extractEnv()
 
-	fmt.Println(brokerURL, topic, consumerGroup, schemaRegistryURL)
+	fmt.Println(settings.brokerURL, settings.topic, settings.consumerGroup, settings.schemaRegistryURL)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	schemaRClient, err := sr.NewClient(sr.URLs(schemaRegistryURL))
-	maybeDie(err, "unable to create schema registry client: %v", err)
-
-	ss, err := schemaRClient.SchemaByVersion(ctx, valueSubject, 2)
-	maybeDie(err, "unable to fetch protobuf schema: %v", err)
-	fmt.Printf("using schema subject %q version %d id %d\n", ss.Subject, ss.Version, ss.ID)
-
-	var serde sr.Serde
-	serde.Register(
-		ss.ID,
-		&uploadstatepb.Envelope{},
-		sr.Index(0),
-		sr.DecodeFn(unMarshalProtobuf),
-	)
-
+	schemaData, err := setupSchema(ctx, settings)
+	if err != nil {
+		die(err.Error(), errors.Unwrap(err))
+	}
 	cl, err := kgo.NewClient(
-		kgo.SeedBrokers(strings.Split(brokerURL, ",")...),
-		kgo.ConsumerGroup(consumerGroup),
-		kgo.ConsumeTopics(topic),
-		// kgo.WithLogger(kgo.BasicLogger(os.Stderr, kgo.LogLevelDebug, nil)),
+		kgo.SeedBrokers(strings.Split(settings.brokerURL, ",")...),
+		kgo.ConsumerGroup(settings.consumerGroup),
+		kgo.ConsumeTopics(settings.topic),
 	)
 	maybeDie(err, "unable to init kgo client: %v", err)
 	defer cl.Close()
+
+	temporalConn, err := temporalconn.SetupTemporalConnection()
+	if err != nil {
+		die(err.Error(), errors.Unwrap(err))
+	}
+	defer temporalConn.Client.Close()
 
 	for {
 		fetches := cl.PollFetches(ctx)
@@ -76,14 +66,86 @@ func main() {
 		})
 
 		fetches.EachRecord(func(r *kgo.Record) {
+			// todo handle idempotency
 			msg := new(uploadstatepb.Envelope)
-			if err := decode(ctx, schemaRClient, &serde, r.Value, msg); err != nil {
+			if err := decode(ctx, schemaData.schemaClient, schemaData.serde, r.Value, msg); err != nil {
 				fmt.Fprintf(os.Stderr, "unable to decode record at %s[%d]@%d: %v\n",
 					r.Topic, r.Partition, r.Offset, err)
 				return
 			}
 			fmt.Printf("Consumed %s[%d]@%d: %v\n", r.Topic, r.Partition, r.Offset, msg)
+
+			we, err := temporalConn.Client.ExecuteWorkflow(context.Background(), temporalConn.WorkflowOptionFn("multiUploadVerifyHash-"+msg.Before.StorageKey), "FileWorkflow", "testing consumed upload state workflow")
+			if err != nil {
+				fmt.Printf("Unable to execute workflow:%v", err)
+			}
+
+			fmt.Println("Started workflow", "workflowID", we.GetID(), "RunID", we.GetRunID())
 		})
+	}
+}
+
+type schemaData struct {
+	schemaClient *sr.Client
+	serde        *sr.Serde
+}
+
+func setupSchema(ctx context.Context, settings consumerConfig) (schemaData, error) {
+	schemaRClient, err := sr.NewClient(sr.URLs(settings.schemaRegistryURL))
+	if err != nil {
+		return schemaData{},
+			errmsg.ErrMsg{
+				Err:     err,
+				Message: "unable to create schema registry client: %v",
+			}
+	}
+
+	ss, err := schemaRClient.SchemaByVersion(ctx, settings.valueSubject, 2)
+	if err != nil {
+		return schemaData{}, errmsg.ErrMsg{
+			Err:     err,
+			Message: "unable to fetch protobuf schema: %v",
+		}
+	}
+	fmt.Printf("using schema subject %q version %d id %d\n", ss.Subject, ss.Version, ss.ID)
+
+	var serde sr.Serde
+	serde.Register(
+		ss.ID,
+		&uploadstatepb.Envelope{},
+		sr.Index(0),
+		sr.DecodeFn(unMarshalProtobuf),
+	)
+
+	return schemaData{
+		schemaClient: schemaRClient,
+		serde:        &serde,
+	}, nil
+}
+
+type consumerConfig struct {
+	brokerURL         string
+	valueSubject      string
+	topic             string
+	consumerGroup     string
+	schemaRegistryURL string
+}
+
+func extractEnv() consumerConfig {
+	err := godotenv.Load()
+	maybeDie(err, "No .env found, when using environment variables:%v", err)
+	brokerURL := os.Getenv("BROKER_URL")
+	valueSubject := os.Getenv("SUBJECTVALUE")
+	topic := os.Getenv("TOPIC")
+	consumerGroup := os.Getenv("CONSUMER_GROUP")
+	schemaRegistryURL := os.Getenv("REGISTRY_URL")
+
+	return consumerConfig{
+		brokerURL:         brokerURL,
+		valueSubject:      valueSubject,
+		topic:             topic,
+		consumerGroup:     consumerGroup,
+		schemaRegistryURL: schemaRegistryURL,
 	}
 }
 
