@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/file-uploaderr/file-verification-initiator/errmsg"
+	"github.com/file-uploaderr/file-verification-initiator/fileobject"
 	uploadstatepb "github.com/file-uploaderr/file-verification-initiator/protogen"
 	"github.com/file-uploaderr/file-verification-initiator/temporalconn"
 	"github.com/joho/godotenv"
@@ -75,7 +77,10 @@ func main() {
 			}
 			fmt.Printf("Consumed %s[%d]@%d: %v\n", r.Topic, r.Partition, r.Offset, msg)
 
-			we, err := temporalConn.Client.ExecuteWorkflow(context.Background(), temporalConn.WorkflowOptionFn("multiUploadVerifyHash-"+msg.Before.StorageKey), "FileWorkflow", "testing consumed upload state workflow")
+			// todo fix=> what if int64 cannot be converted to int, i.e. int64 has larger range that cannot fit in int
+			fileID := strconv.Itoa(int(msg.After.Id))
+
+			we, err := temporalConn.Client.ExecuteWorkflow(context.Background(), temporalConn.WorkflowOptionFn("multiUploadVerifyHash-"+fileID), "FileWorkflow", fileobject.NewFileObject(msg.After.StorageKey, msg.After.Id, msg.Before.Sha256))
 			if err != nil {
 				fmt.Printf("Unable to execute workflow:%v", err)
 			}
@@ -100,7 +105,7 @@ func setupSchema(ctx context.Context, settings consumerConfig) (schemaData, erro
 			}
 	}
 
-	ss, err := schemaRClient.SchemaByVersion(ctx, settings.valueSubject, 2)
+	ss, err := schemaRClient.SchemaByVersion(ctx, settings.valueSubject, 4)
 	if err != nil {
 		return schemaData{}, errmsg.ErrMsg{
 			Err:     err,

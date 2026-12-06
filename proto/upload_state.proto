@@ -1,5 +1,4 @@
-// curl {{schema_registry_url}}/subjects/file_uploader.upload_config.blob_upload_attempts-value/versions/2 |jq -r .schema
-
+// curl {{schema_registry_url}}/subjects/file_uploader.upload_config.blob_upload_attempts-value/versions/4 |jq -r .schema
 syntax = "proto3";
 package file_uploader.upload_config.blob_upload_attempts;
 
@@ -17,9 +16,11 @@ message Envelope {
 
   message Value {
     int64 id = 1;
-    string upload_type = 2;
-    string storage_key = 3;
-    string upload_state = 4;
+    bytes sha256 = 2;
+    string upload_type = 3;
+    string storage_key = 4;
+    string upload_state = 5;
+    bool verified = 6;
   }
   message Source {
     string version = 1;
