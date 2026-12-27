@@ -21,6 +21,7 @@ import (
 )
 
 func die(msg string, args ...any) {
+	// todo add log
 	fmt.Fprintf(os.Stderr, msg+"\n", args...)
 	os.Exit(1)
 }
@@ -34,6 +35,7 @@ func maybeDie(err error, msg string, args ...any) {
 func main() {
 	settings := extractEnv()
 
+	// todo add log
 	fmt.Println(settings.brokerURL, settings.topic, settings.consumerGroup, settings.schemaRegistryURL)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,10 +62,12 @@ func main() {
 	for {
 		fetches := cl.PollFetches(ctx)
 		if errors.Is(fetches.Err0(), context.Canceled) || ctx.Err() != nil {
+			// todo add log
 			fmt.Println("shutting down")
 			return
 		}
 		fetches.EachError(func(t string, p int32, err error) {
+			// todo add error handling
 			fmt.Fprintf(os.Stderr, "fetch error topic %s partition %d: %v\n", t, p, err)
 		})
 
@@ -71,10 +75,12 @@ func main() {
 			// todo handle idempotency
 			msg := new(uploadstatepb.Envelope)
 			if err := decode(ctx, schemaData.schemaClient, schemaData.serde, r.Value, msg); err != nil {
+				// todo add error handling
 				fmt.Fprintf(os.Stderr, "unable to decode record at %s[%d]@%d: %v\n",
 					r.Topic, r.Partition, r.Offset, err)
 				return
 			}
+			// todo add log
 			fmt.Printf("Consumed %s[%d]@%d: %v\n", r.Topic, r.Partition, r.Offset, msg)
 
 			// todo fix=> what if int64 cannot be converted to int, i.e. int64 has larger range that cannot fit in int
@@ -82,9 +88,10 @@ func main() {
 
 			we, err := temporalConn.Client.ExecuteWorkflow(context.Background(), temporalConn.WorkflowOptionFn("multiUploadVerifyHash-"+fileID), "FileWorkflow", fileobject.NewFileObject(msg.After.StorageKey, msg.After.Id, msg.Before.Sha256))
 			if err != nil {
+				// todo add error handling
 				fmt.Printf("Unable to execute workflow:%v", err)
 			}
-
+			// todo add log
 			fmt.Println("Started workflow", "workflowID", we.GetID(), "RunID", we.GetRunID())
 		})
 	}
@@ -112,6 +119,7 @@ func setupSchema(ctx context.Context, settings consumerConfig) (schemaData, erro
 			Message: "unable to fetch protobuf schema: %v",
 		}
 	}
+	// todo add log
 	fmt.Printf("using schema subject %q version %d id %d\n", ss.Subject, ss.Version, ss.ID)
 
 	var serde sr.Serde
@@ -172,6 +180,7 @@ func decode(ctx context.Context, reg *sr.Client, serde *sr.Serde, rawMessage []b
 	if err != nil {
 		return fmt.Errorf("schema id %d not in registry: %w", id, err)
 	}
+	// todo add log
 	fmt.Printf("new schema id %d appeared:\n%s\n", id, s.Schema)
 
 	serde.Register(
